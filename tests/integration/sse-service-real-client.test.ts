@@ -1245,6 +1245,53 @@ describe('Real Client Transport Integration Tests', () => {
       }
     });
 
+    it('restores a system key session when a GET arrives after a restart, alone or with a POST', async () => {
+      const url = new URL('/mcp/integration-test-group', baseURL);
+      const headers = {
+        Authorization: 'Bearer test-auth-token-123',
+        Accept: 'application/json, text/event-stream',
+      };
+      const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers } });
+      const client = new Client({ name: 'restart-test', version: '1' }, { capabilities: {} });
+      await client.connect(transport);
+      const id = transport.sessionId!;
+      await client.close();
+      const openStream = async (signal: AbortSignal) => {
+        const response = await fetch(url, { headers: { ...headers, 'mcp-session-id': id }, signal });
+        return `${response.status} ${response.headers.get('content-type')}`;
+      };
+      const listTools = async () => {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json', 'mcp-session-id': id },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+        });
+        return `${response.status} ${(await response.text()).includes('"tools"')}`;
+      };
+      const forgetSession = () => {
+        // What a restart does: the hub no longer knows the session.
+        delete transports[id];
+        deleteMcpServer(id);
+      };
+
+      const streams = new AbortController();
+      try {
+        forgetSession();
+        expect(await openStream(streams.signal)).toBe('200 text/event-stream');
+
+        forgetSession();
+        expect(await Promise.all([openStream(streams.signal), listTools()])).toEqual([
+          '200 text/event-stream',
+          '200 true',
+        ]);
+        // The session that is left still answers.
+        expect(await listTools()).toBe('200 true');
+      } finally {
+        streams.abort();
+        forgetSession();
+      }
+    });
+
     it('continues an existing HTTP session through equivalent group routes', async () => {
       const testGroup = 'integration-test-group';
       const transport = new StreamableHTTPClientTransport(new URL(`${baseURL}/mcp/${testGroup}`), {

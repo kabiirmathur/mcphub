@@ -1850,6 +1850,23 @@ async function createSessionWithId(
   logger.log(`[SESSION REBUILD] Successfully rebuilt session ${sessionId} in group: ${group}`);
   return transport;
 }
+
+// After a restart a client can send its POST and its GET at the same time.
+// Both must wait for one rebuild instead of each building the session.
+const rebuildSessionOnce = (
+  ...args: Parameters<typeof createSessionWithId>
+): Promise<NodeStreamableHTTPServerTransport> => {
+  const [sessionId] = args;
+  if (sessionCreationLocks[sessionId] !== undefined) {
+    logger.log(`[SESSION AUTO-REBUILD] Session creation in progress for ${sessionId}, waiting...`);
+    return sessionCreationLocks[sessionId];
+  }
+  sessionCreationLocks[sessionId] = createSessionWithId(...args).finally(() => {
+    delete sessionCreationLocks[sessionId];
+  });
+  return sessionCreationLocks[sessionId];
+};
+
 // Helper function to create a completely new session
 async function createNewSession(
   group: string,
@@ -2086,30 +2103,18 @@ export const handleMcpPostRequest = async (req: Request, res: Response): Promise
       logger.log(
         `[SESSION AUTO-REBUILD] Session ${sessionId} not found, initiating transparent rebuild${username ? ` for user: ${username}` : ''}`,
       );
-      const ownsSessionCreationLock = sessionCreationLocks[sessionId] === undefined;
 
-      if (ownsSessionCreationLock) {
-        sessionCreationLocks[sessionId] = createSessionWithId(
+      try {
+        transport = await rebuildSessionOnce(
           sessionId,
           group,
           username,
           bearerAuthResult.hostedAuth,
           currentOwner,
         );
-      } else {
         logger.log(
-          `[SESSION AUTO-REBUILD] Session creation in progress for ${sessionId}, waiting...`,
+          `[SESSION AUTO-REBUILD] Successfully transparently rebuilt session: ${sessionId}`,
         );
-      }
-
-      try {
-        transport = await sessionCreationLocks[sessionId];
-
-        if (ownsSessionCreationLock) {
-          logger.log(
-            `[SESSION AUTO-REBUILD] Successfully transparently rebuilt session: ${sessionId}`,
-          );
-        }
       } catch (error) {
         logger.error('[SESSION AUTO-REBUILD] Failed to rebuild session', {
           sessionId,
@@ -2118,10 +2123,6 @@ export const handleMcpPostRequest = async (req: Request, res: Response): Promise
         cleanupSessionState(sessionId);
         sendSessionNotFoundJsonRpc(res);
         return;
-      } finally {
-        if (ownsSessionCreationLock) {
-          delete sessionCreationLocks[sessionId];
-        }
       }
 
       // Get the updated transport info after rebuild and verify owner on raced rebuilds
@@ -2273,18 +2274,11 @@ export const handleMcpOtherRequest = async (req: Request, res: Response) => {
       );
 
       try {
-        // Check if user context exists
-        if (!currentUser) {
-          res.status(401).send('User context not found');
-          return;
-        }
-
-        // Create session with same ID using existing function
-        const group = req.params.group;
-        const rebuiltSession = await createSessionWithId(
+        // A system key has no user. The owner check above already covers it.
+        const rebuiltSession = await rebuildSessionOnce(
           sessionId,
-          group,
-          currentUser.username,
+          req.params.group,
+          username,
           bearerAuthResult.hostedAuth,
           currentOwner,
         );
