@@ -1,0 +1,43 @@
+name: prove
+on:
+  push:
+    branches: ['prove/**']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm backend:build
+      - run: pnpm frontend:typecheck
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: { shard: [1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:ci --shard=${{ matrix.shard }}/3
+  without-the-fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 3 }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: git checkout HEAD~2 -- src/services/mcpService.ts
+      - name: The new tests must fail
+        run: |
+          if pnpm test:ci --runTestsByPath tests/integration/sse-tool-call-replay.test.ts tests/integration/mcpService-reconnect.test.ts; then echo "passed without the fix"; exit 1; fi
