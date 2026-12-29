@@ -1,0 +1,64 @@
+name: prove
+on:
+  push:
+    branches: ['prove/**']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm backend:build
+      - run: pnpm exec prettier --check src/services/sseService.ts tests/integration/sse-service-real-client.test.ts
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: { shard: [1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:ci --shard=${{ matrix.shard }}/3
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 3 }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: three versions of sseService.ts
+        run: |
+          F=src/services/sseService.ts
+          cp $F /tmp/full.ts
+          git show HEAD~2:$F > /tmp/main.ts
+          python3 - <<'P'
+          s=open('/tmp/main.ts').read()
+          a="""        if (!currentUser) {
+                    res.status(401).send('User context not found');
+                    return;
+                  }
+          """
+          assert s.count(a)==1
+          s=s.replace(a,"").replace("          currentUser.username,\n","          username,\n")
+          open('/tmp/only401.ts','w').write(s)
+          P
+          for v in main only401 full; do
+            cp /tmp/$v.ts $F
+            for i in 1 2 3; do
+              echo "##### $v run $i"
+              pnpm test:ci --runTestsByPath tests/integration/sse-service-real-client.test.ts -t 'restores a system key session' > /tmp/o.txt 2>&1 || true
+              grep -E '^Tests:|●.*restores a system|Expected|Received|^    [-+] ' /tmp/o.txt | head -14
+              grep -iE 'Failed to rebuild|already connected' /tmp/o.txt | sort | uniq -c | head -4
+            done
+          done
