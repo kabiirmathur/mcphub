@@ -1,0 +1,20 @@
+name: prove
+on:
+  push:
+    branches: ['prove/**']
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 3 }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - name: live, with the fix
+        run: pnpm backend:build; node live.mjs; cut -c1-330 live/hub.log | grep -v "SESSION REUSE\|Handling MCP post\|Handling request" | grep -v "no user context\|password" | head -40
+      - name: live, without the fix
+        run: git checkout HEAD~2 -- src; pnpm backend:build; rm -rf live; node live.mjs; cut -c1-330 live/hub.log | grep -i "clock\|40x" | tail -12
