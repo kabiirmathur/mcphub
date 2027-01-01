@@ -1,0 +1,61 @@
+name: prove
+on:
+  push:
+    branches: ['prove/**']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 4 }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - name: formatting of the changed files
+        run: |
+          F="src/services/mcpService.ts src/services/mcpPrompts.ts src/services/mcpResources.ts tests/integration/mcpService-reconnect.test.ts"
+          pnpm prettier --check $F || { pnpm prettier --write $F >/dev/null; git diff > after.txt; git checkout -q HEAD~2 -- $F; pnpm prettier --check $F || true; grep -A12 -B12 -E "openFresh|readWithReconnect|reloadToolsAfter|replaceShared|readFrom|upstream restart" after.txt || echo "nothing in the changed parts"; git checkout -q HEAD -- .; }
+      - if: always()
+        run: rm live.mjs; pnpm lint
+      - if: always()
+        run: pnpm backend:build
+      - if: always()
+        run: pnpm frontend:typecheck
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { shard: [1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 4 }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm test:ci --shard=${{ matrix.shard }}/3
+  before-and-after:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 4 }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22.x }
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - name: the reconnect tests, with the fix
+        run: pnpm test:ci --runTestsByPath tests/integration/mcpService-reconnect.test.ts
+      - name: live, with the fix
+        if: always()
+        run: pnpm backend:build; node live.mjs; tail -30 live/hub.log
+      - name: the reconnect tests, without the fix
+        if: always()
+        run: |
+          git checkout HEAD~2 -- src
+          pnpm test:ci --verbose --runTestsByPath tests/integration/mcpService-reconnect.test.ts 2>&1 | grep -E "✓|✕|^Tests:" || true
+      - name: live, without the fix
+        if: always()
+        run: pnpm backend:build; rm -rf live; node live.mjs; tail -30 live/hub.log
